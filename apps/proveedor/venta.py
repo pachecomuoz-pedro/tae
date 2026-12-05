@@ -28,6 +28,7 @@ from django.utils import timezone
 from apps.saldo import services
 from apps.saldo.models import EstadoReserva
 
+from . import errores
 from .bitacora import enmascarar_telefono, sanear_mensaje, trazar
 from .cliente import NoAutenticado, RechazoProveedor, Respuesta, SinRespuesta
 from .modelos import Desenlace, IntentoProveedor, RegistroEnvio
@@ -67,6 +68,9 @@ class Cierre:
     # le muestra al cajero en un rechazo, y lo que soporte necesita.
     mensaje: str = ""
     codigo: str = ""
+    # El error del catálogo de Emida (apps/proveedor/errores.py) si se pudo
+    # reconocer; None si el rechazo es de otro tipo.
+    error: object = None
 
     @property
     def cobrada(self):
@@ -148,6 +152,7 @@ def cerrar_venta(cliente, reserva, *, account_id, product_id, dormir=time.sleep)
             registro, Desenlace.RECHAZADA, reserva,
             detalle=f"HTTP {e.http}: {e}", intentos=0,
             mensaje=str(e), codigo=e.codigo or f"HTTP {e.http}",
+            error=errores.de_rechazo(e),
         )
 
     except NoAutenticado as e:
@@ -283,12 +288,13 @@ def _resolver(registro, reserva, respuesta, *, intentos):
         registro, Desenlace.RECHAZADA, reserva, respuesta=respuesta,
         intentos=intentos,
         detalle=f"{respuesta.mensaje or 'Sin mensaje'} (responseCode {codigo})",
+        error=errores.de_respuesta(respuesta),
     )
 
 
 @transaction.atomic
 def _cerrar(registro, desenlace, reserva, *, respuesta=None, intentos=0, detalle="",
-            mensaje="", codigo=""):
+            mensaje="", codigo="", error=None):
     registro.desenlace = desenlace
     registro.intentos = intentos
     registro.detalle = detalle[:500]
@@ -316,13 +322,25 @@ def _cerrar(registro, desenlace, reserva, *, respuesta=None, intentos=0, detalle
         # En una aprobada el detalle solo repite el folio, que ya va completo
         # en control_no; el filtro de teléfonos lo enmascararía.
         detalle=None if desenlace == Desenlace.APROBADA else sanear_mensaje(detalle)[:300],
+        causa=error.clave if error else None,
     )
+    if error is not None:
+        # Un error de configuración (Site-Id, Clerk-Id) tumba TODAS las ventas:
+        # sube a ERROR para que salte en la consola y en el archivo.
+        trazar(
+            "ERROR_EMIDA",
+            nivel=logging.ERROR if error.afecta_todo else logging.WARNING,
+            invoice=registro.invoice_no, causa=error.clave, atiende=error.atiende,
+            afecta_todas_las_ventas="si" if error.afecta_todo else "no",
+            que_hacer=error.soporte,
+        )
     if respuesta is not None:
         mensaje = mensaje or respuesta.mensaje
         codigo = codigo or respuesta.response_code
     return Cierre(
         desenlace=desenlace, reserva=reserva, respuesta=respuesta,
         intentos=intentos, detalle=detalle, mensaje=mensaje or "", codigo=codigo or "",
+        error=error,
     )
 
 

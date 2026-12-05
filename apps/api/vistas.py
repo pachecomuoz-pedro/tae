@@ -284,11 +284,6 @@ def _producto_json(p):
         "sku": p.sku,
         "nombre": p.nombre,
         "carrier": p.carrier.nombre,
-        # La pantalla de venta pone los 8 primeros carriers como botones fijos
-        # y agrupa el resto en "Otros"; el orden lo decide una persona en el
-        # catálogo, no el código.
-        "carrier_orden": p.carrier.orden,
-        "familia": catalogo.familia_de(p),
         "tipo": p.tipo,
         "tipo_monto": p.tipo_monto,
         "monto_fijo": str(p.monto_fijo) if p.monto_fijo is not None else None,
@@ -371,6 +366,21 @@ def vender(request):
         "mensaje": getattr(cierre, "mensaje", "") or "",
         "codigo": getattr(cierre, "codigo", "") or "",
     }
+    # Si el rechazo es uno del catálogo de Emida (apps/proveedor/errores.py),
+    # `mensaje` pasa a ser el texto claro para el cajero, y el que mandó Emida
+    # se conserva en `mensaje_proveedor` para soporte. La evidencia guardada
+    # en la base no cambia: ahí sigue el texto original.
+    # (No se llama `error` a secas: en esta vista `error(...)` es la función
+    # que arma las respuestas 4xx, y un nombre igual la tapa.)
+    error_emida = getattr(cierre, "error", None)
+    if error_emida is not None:
+        cuerpo.update({
+            "mensaje_proveedor": cuerpo["mensaje"],
+            "mensaje": error_emida.cajero,
+            "causa": error_emida.clave,
+            "atiende": error_emida.atiende,
+            "reintentable": error_emida.reintentable,
+        })
     codigos = {
         "aprobada": status.HTTP_201_CREATED,
         "rechazada": status.HTTP_200_OK,

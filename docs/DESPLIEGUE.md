@@ -148,6 +148,7 @@ Cuando Emida agregue una cripto nueva, la sincronización diaria la trae pero no
 ```bash
 $PROD exec api python manage.py vincular_producto --listar
 $PROD exec api python manage.py vincular_producto --product-id <ID> --sku CRIPTO-<MONEDA> --nombre "<Nombre>" --carrier <MONEDA> --tipo cripto --rango-min 1 --rango-max 500
+$PROD exec api python manage.py vincular_producto --product-id 5099900 --sku CRIPTO-USDT --nombre "USDT Tether" --carrier USDT --tipo cripto --rango-min 1 --rango-max 500 # Ejemplo
 ```
 
 Si el código del QR falla, actívalo después con:
