@@ -80,6 +80,10 @@ class BaseOnRamp(TestCase):
         )
         self.emulador = Emulador(responde_en=0.2)
         self.usar(self.emulador)
+        # La espera de los 40 s adelanta el reloj del emulador, no duerme.
+        anterior = on_ramp._dormir
+        on_ramp._dormir = lambda s: self.emulador.avanzar(s)
+        self.addCleanup(setattr, on_ramp, "_dormir", anterior)
 
     def usar(self, emulador):
         """Pone `emulador` como el proveedor de la venta."""
@@ -165,10 +169,10 @@ class CertificacionOnRamp(BaseOnRamp):
         self.assertEqual(self.estado_reserva(cierre), EstadoReserva.ACTIVA)
         registro = RegistroOnRamp.objects.get()
         self.assertEqual(registro.desenlace, DesenlaceOnRamp.SIN_RESOLVER)
-        intento = registro.intentos_detalle.get()
+        intento = registro.intentos_detalle.first()
         self.assertEqual((intento.tipo, intento.http, intento.aprobada), ("envio", None, False))
-        # No hay consultas a mitad de la venta: el on-ramp no hace loop de lookups.
-        self.assertEqual(self.emulador.lookups, [])
+        # Se consultó por lookup (3 veces) y ninguna concluyó: sigue abierta.
+        self.assertEqual(len(self.emulador.lookups), 3)
         self.assertEqual(len(self.emulador.on_ramps), 1)
 
     def test_TX_OR_04_http_5xx_deja_la_reserva_activa(self):
@@ -181,7 +185,7 @@ class CertificacionOnRamp(BaseOnRamp):
         self.assertEqual(self.estado_reserva(cierre), EstadoReserva.ACTIVA)
         registro = RegistroOnRamp.objects.get()
         self.assertEqual(registro.desenlace, DesenlaceOnRamp.SIN_RESOLVER)
-        self.assertEqual(registro.intentos_detalle.get().http, 503)
+        self.assertEqual(registro.intentos_detalle.first().http, 503)
 
     def test_TX_OR_05_http_401_libera_y_avisa_que_no_salio(self):
         """401: la venta nunca llegó al proveedor. Se libera y se levanta ProveedorNoDisponible."""
@@ -556,9 +560,10 @@ class ConciliacionOnRamp(BaseOnRamp):
         self.assertEqual(consulta.consultas, [registro.invoice_no])
         self.assertEqual(
             list(registro.intentos_detalle.values_list("tipo", "resultado")),
-            [("envio", ""), ("conciliacion", "")],
+            # envío + las 3 consultas del protocolo inmediato + la conciliación
+            [("envio", ""), ("lookup", ""), ("lookup", ""), ("lookup", ""), ("conciliacion", "")],
         )
-        self.assertEqual(registro.intentos, 2)
+        self.assertEqual(registro.intentos, 5)  # envío + 3 lookups + conciliación
 
     def test_rechazo_explicito_libera(self):
         cierre = self.sin_resolver_con_id()

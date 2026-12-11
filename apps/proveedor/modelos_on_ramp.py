@@ -104,7 +104,7 @@ class IntentoOnRamp(models.Model):
     registro = models.ForeignKey(
         RegistroOnRamp, on_delete=models.CASCADE, related_name="intentos_detalle"
     )
-    # "envio" | "conciliacion"
+    # "envio" | "lookup" | "conciliacion"
     tipo     = models.CharField(max_length=20)
     # Nulo cuando no hubo respuesta HTTP (timeout de red).
     http     = models.PositiveSmallIntegerField(null=True, blank=True)

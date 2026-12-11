@@ -187,8 +187,22 @@ Cada línea es `hora nivel logger EVENTO clave=valor ...`, con la hora de Méxic
 | `ESPERA_LOOKUP`, `LOOKUP_INTENTO`, `LOOKUP_RESULTADO` | El protocolo de reintentos: a los 40 s del envío, luego cada 10 s, y qué se concluyó en cada consulta |
 | `CIERRE` | Cómo terminó (`aprobada`, `rechazada`, `sin_resolver`) y qué pasó con el saldo: `capturado`, `liberado` o `reserva_viva` |
 | `ON_RAMP_INICIO`, `ON_RAMP_CIERRE` | Lo mismo para on-ramp (cripto) |
+| `LOOKUP_AGOTADO` | Se hicieron las 3 consultas y ninguna concluyó: la venta queda abierta con la reserva viva |
 | `CONCILIACION` | Una venta sin resolver que se vuelve a consultar |
 | `TOKEN` | Login con Emida: se obtuvo, cuánto dura, o un 401 que lo invalida |
+
+**On-ramp y el lookup.** Igual que en tiempo aire, si el on-ramp no responde
+(timeout), contesta 5xx o devuelve `PENDING`, no se da por perdido: a los 40 s
+contados desde el envío se consulta `GET /transaction/lookup/invoice-no/{invoiceNo}`
+y luego cada 10 s, hasta 3 veces. En el log se ve así (las líneas llevan
+`flujo=on_ramp`):
+
+    ON_RAMP_INICIO → REQ on_ramp → TIMEOUT → ESPERA_LOOKUP (espera_s=40 menos lo ya transcurrido)
+    → LOOKUP_INTENTO 1/3 → REQ lookup → RES lookup → VEREDICTO → LOOKUP_RESULTADO → ON_RAMP_CIERRE
+
+`status=COMPLETED` cobra; `FAILED/REJECTED/DECLINED/CANCELLED` libera; un 404,
+`PENDING` o falta de respuesta NO libera y se vuelve a preguntar. Si se agotan
+las 3 consultas aparece `LOOKUP_AGOTADO` y la conciliación sigue después.
 
 **Qué nunca queda en la bitácora** (sección 4.2 del Plan): el JWT, la contraseña, el PIN de una tarjeta ni el teléfono completo. Del teléfono se conservan los últimos 4 dígitos (`******4567`), también cuando Emida lo repite en su mensaje. El número completo, el PIN y el cuerpo íntegro siguen en la base y en `exportar_evidencia`. `transaction_id` y `control_no` sí salen completos, porque son la evidencia.
 

@@ -7,10 +7,12 @@ Tres funciones públicas:
   ejecutar_on_ramp                reserva → proveedor → captura/liberación.
   reintentar_sin_resolver_onramp  conciliación de lo que quedó abierto.
 
-La diferencia operativa respecto al tiempo aire: no hay loop de consultas
-a mitad de la venta. Si el proveedor no contesta, la venta queda
-SIN_RESOLVER de inmediato y la resuelve la conciliación, que pregunta por
-Invoice-No con el lookup estándar (es lo único que ese endpoint acepta).
+Igual que en tiempo aire, cuando el proveedor no contesta (timeout, 5xx,
+un error inesperado o un estado PENDING) NO se da la venta por perdida: se
+espera hasta los 40 s contados desde el envío y se consulta el lookup por
+Invoice-No hasta 3 veces, una cada 10 s (`_resolver_por_lookup`). Es lo que
+Emida revisa en la certificación. Si ni así hay respuesta, la venta queda
+SIN_RESOLVER con la reserva viva y la conciliación sigue preguntando.
 
 Regla fundamental idéntica a venta.py: el silencio no es un rechazo.
 Un timeout, un 5xx o un estado que no es ni COMPLETED ni un fallo explícito
@@ -22,6 +24,7 @@ phone_number nunca aparece en ningún log.*() (Requirement 9.4).
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -136,7 +139,7 @@ def _contar_intentos(registro):
     registro.save(update_fields=["intentos"])
 
 
-def _registrar_on_ramp(registro, *, tipo, respuesta=None, error="", rechazo=None):
+def _registrar_on_ramp(registro, *, tipo, respuesta=None, error="", rechazo=None, aprobada_forzada=None):
     """
     Crea una fila IntentoOnRamp por cada llamada al proveedor.
 
@@ -156,6 +159,8 @@ def _registrar_on_ramp(registro, *, tipo, respuesta=None, error="", rechazo=None
         cuerpo = ""
         http = None
         aprobada = False
+    if aprobada_forzada is not None:
+        aprobada = aprobada_forzada
 
     intento = IntentoOnRamp.objects.create(
         registro=registro,
@@ -281,21 +286,32 @@ def exchange_rate(cliente, *, product_id, invoice_no, amount):
 # ---------------------------------------------------------------------------
 # Ejecución de la transacción
 # ---------------------------------------------------------------------------
-def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number):
+def _dormir(segundos):
+    """La espera real. Las pruebas reemplazan este nombre para no esperar de verdad."""
+    time.sleep(segundos)
+
+
+def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number, dormir=None):
     """
     Manda la venta on-ramp y la deja resuelta, o explícitamente sin resolver.
 
       aprobada      status COMPLETED                → captura
       rechazada     HTTP 4xx (no 401) o fallo dicho → libera
       401 o login   la venta nunca salió            → libera y ProveedorNoDisponible
-      sin_resolver  timeout, 5xx, PENDING, o algo   → la reserva sigue ACTIVA
-                    que no es un sí ni un no
+      lookup        timeout, 5xx, PENDING, o algo   → a los 40 s desde el envío se
+                    que no es un sí ni un no          consulta por Invoice-No, hasta
+                                                      3 veces cada 10 s; lo que diga
+                                                      el lookup cierra la venta
+      sin_resolver  el lookup tampoco concluyó      → la reserva sigue ACTIVA
+
+`dormir` se inyecta para que las pruebas no esperen de verdad.
 
     Siempre crea el RegistroOnRamp ANTES de llamar (Requirement 3.7) y deja
     una fila IntentoOnRamp por la llamada (Requirement 3.8).
 
     phone_number nunca aparece en log.*() (Requirement 9.4).
     """
+    dormir = dormir or _dormir
     invoice_no = str(reserva.operacion.invoice_no)
     folio = reserva.operacion.folio
 
@@ -312,6 +328,8 @@ def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number):
     )
 
     # --- la llamada al proveedor ------------------------------------------
+    # Los 40 s del lookup se cuentan desde que SALIÓ la venta.
+    salio = time.monotonic()
     try:
         respuesta = cliente.on_ramp(
             invoice_no=invoice_no,
@@ -341,9 +359,10 @@ def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number):
         if (e.http or 0) >= 500:
             # Un 5xx no dice si la transacción se hizo: no se libera
             # (Requirement 3.9).
-            log.warning("on_ramp %s: HTTP %s del proveedor; queda sin_resolver", folio, e.http)
-            return _dejar_sin_resolver(
-                registro, reserva, detalle=f"HTTP {e.http}: {str(e)[:900]}",
+            log.warning("on_ramp %s: HTTP %s del proveedor; se consulta", folio, e.http)
+            return _resolver_por_lookup(
+                cliente, registro, reserva, salio=salio, dormir=dormir,
+                motivo=f"HTTP {e.http}: {str(e)[:900]}",
             )
 
         # 4xx que no es 401: rechazo explícito, la venta no ocurrió (Req. 3.4)
@@ -375,15 +394,18 @@ def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number):
     except SinRespuesta as e:
         # El silencio no es un rechazo (Requirement 3.5).
         _registrar_on_ramp(registro, tipo="envio", error=str(e))
-        log.warning("on_ramp %s sin respuesta del proveedor; queda sin_resolver", folio)
-        return _dejar_sin_resolver(registro, reserva, detalle=str(e)[:1000])
+        log.warning("on_ramp %s sin respuesta del proveedor; se consulta", folio)
+        return _resolver_por_lookup(
+            cliente, registro, reserva, salio=salio, dormir=dormir, motivo=str(e)[:1000],
+        )
 
     except Exception:
         # Error inesperado: igual que el silencio, no se libera.
         _registrar_on_ramp(registro, tipo="envio", error="Error inesperado")
-        log.exception("on_ramp %s error inesperado; queda sin_resolver", folio)
-        return _dejar_sin_resolver(
-            registro, reserva, detalle="Error inesperado en la llamada al proveedor",
+        log.exception("on_ramp %s error inesperado; se consulta", folio)
+        return _resolver_por_lookup(
+            cliente, registro, reserva, salio=salio, dormir=dormir,
+            motivo="Error inesperado en la llamada al proveedor",
         )
 
     # --- el proveedor contestó 2xx ------------------------------------------
@@ -421,13 +443,164 @@ def ejecutar_on_ramp(cliente, reserva, *, product_id, phone_number):
         )
         return _cierre_con_respuesta("rechazada", reserva, respuesta, detalle=detalle)
 
-    # PENDING, PROCESSING, o un estado que no conocemos: ni sí ni no.
+    # PENDING, PROCESSING, o un estado que no conocemos: ni sí ni no. Se
+    # guarda lo que dijo (transactionId incluido) y se consulta por lookup.
     detalle = f"El proveedor respondió {estado or 'sin estado'} (HTTP {respuesta.http})"
-    log.warning("on_ramp %s: %s; queda sin_resolver", folio, detalle)
-    _cerrar_registro(
-        registro, DesenlaceOnRamp.SIN_RESOLVER, respuesta=respuesta, detalle=detalle,
+    log.warning("on_ramp %s: %s; se consulta", folio, detalle)
+    return _resolver_por_lookup(
+        cliente, registro, reserva, salio=salio, dormir=dormir, motivo=detalle,
+        respuesta_envio=respuesta,
     )
-    return _cierre_con_respuesta("sin_resolver", reserva, respuesta, detalle=detalle)
+
+
+def _veredicto_lookup(respuesta):
+    """
+    Qué concluye un lookup: "aprobada", "rechazada" o None (todavía no sé).
+
+    El lookup es el mismo endpoint que usa el tiempo aire, así que puede
+    contestar con la forma de TopUp (`responseCode`) o con la de on-ramp
+    (`status`). Se lee de las dos formas; lo que no sea un sí o un no dicho
+    en claro no concluye nada.
+    """
+    cuerpo = respuesta.cuerpo or {}
+    estado = str(cuerpo.get("status") or "").upper()
+    if respuesta.aprobada or estado == "COMPLETED":
+        return "aprobada"
+    if estado in ESTADOS_FALLIDOS:
+        return "rechazada"
+    if estado:
+        return None  # PENDING, PROCESSING...: sigue en proceso
+    if respuesta.response_code:
+        return "rechazada"  # contestó con un código que no es de aprobación
+    return None
+
+
+def _resolver_por_lookup(cliente, registro, reserva, *, salio, dormir, motivo,
+                         respuesta_envio=None):
+    """
+    La venta salió y no sabemos cómo terminó: se pregunta por Invoice-No.
+
+    Mismo protocolo que el tiempo aire (venta.cerrar_venta): primera consulta
+    a los `lookup_desde_envio` s CONTADOS DESDE EL ENVÍO, luego una cada
+    `espera_entre_lookups` s, hasta `max_lookups`.
+
+      aprobada          → captura
+      rechazo dicho     → libera
+      404, vacío, "en proceso", timeout, login caído → se vuelve a preguntar
+
+    Un 404 NO libera (Req. 8.6): no está confirmado que el lookup cubra
+    on-ramp, y que no la encuentre no prueba que no exista. Si se agotan las
+    consultas la reserva sigue ACTIVA y la conciliación continúa.
+    """
+    cfg = cliente.config
+    invoice_no = registro.invoice_no
+    folio = registro.operacion.folio
+
+    falta = cfg.lookup_desde_envio - (time.monotonic() - salio)
+    trazar(
+        "ESPERA_LOOKUP", nivel=logging.WARNING, folio=folio, invoice=invoice_no,
+        t_s=round(time.monotonic() - salio, 1), espera_s=round(max(falta, 0), 1),
+        flujo="on_ramp", motivo=sanear_mensaje(motivo)[:200],
+        nota="la venta salió sin respuesta concluyente; la reserva sigue viva y se consulta por Invoice-No",
+    )
+    dormir(max(falta, 0))
+
+    for numero in range(1, cfg.max_lookups + 1):
+        n = f"{numero}/{cfg.max_lookups}"
+        trazar(
+            "LOOKUP_INTENTO", folio=folio, invoice=invoice_no, intento=n,
+            flujo="on_ramp", t_s=round(time.monotonic() - salio, 1),
+        )
+        try:
+            respuesta = cliente.lookup(invoice_no)
+        except RechazoProveedor as e:
+            _registrar_on_ramp(registro, tipo="lookup", error=str(e), rechazo=e)
+            trazar(
+                "LOOKUP_RESULTADO", nivel=logging.WARNING, invoice=invoice_no, intento=n,
+                http=e.http, flujo="on_ramp",
+                conclusion="404: el proveedor no la encuentra, pero no se libera; se vuelve a consultar"
+                if e.http == 404 else "rechazo que no prueba nada, se vuelve a consultar",
+            )
+        except (SinRespuesta, NoAutenticado) as e:
+            # Con la venta ya enviada, un login caído es lo mismo que un silencio.
+            _registrar_on_ramp(registro, tipo="lookup", error=str(e))
+            trazar(
+                "LOOKUP_RESULTADO", nivel=logging.WARNING, invoice=invoice_no, intento=n,
+                error=type(e).__name__, flujo="on_ramp",
+                conclusion="la consulta tampoco respondio, no se libera",
+            )
+        except Exception as e:
+            _registrar_on_ramp(registro, tipo="lookup", error=f"Error inesperado: {e}")
+            log.exception("on_ramp %s lookup: error inesperado", folio)
+        else:
+            veredicto = _veredicto_lookup(respuesta)
+            _registrar_on_ramp(
+                registro, tipo="lookup", respuesta=respuesta,
+                aprobada_forzada=(veredicto == "aprobada"),
+            )
+            cuerpo = respuesta.cuerpo or {}
+            conclusion = {
+                "aprobada": "aprobada: el proveedor la confirmo, se cobra",
+                "rechazada": "NO fue aprobada: se libera",
+                None: "sin informacion aun, se vuelve a consultar",
+            }[veredicto]
+            trazar(
+                "LOOKUP_RESULTADO", invoice=invoice_no, intento=n, flujo="on_ramp",
+                http=respuesta.http, status=cuerpo.get("status"),
+                response_code=respuesta.response_code or None,
+                transaction_id=respuesta.transaction_id or None, conclusion=conclusion,
+            )
+            if veredicto == "aprobada":
+                return _cerrar_por_lookup(
+                    registro, reserva, respuesta, accion=services.capturar,
+                    desenlace=DesenlaceOnRamp.APROBADA, motivo=motivo,
+                    detalle=f"Confirmada por lookup (intento {n})",
+                )
+            if veredicto == "rechazada":
+                return _cerrar_por_lookup(
+                    registro, reserva, respuesta, accion=services.liberar,
+                    desenlace=DesenlaceOnRamp.RECHAZADA, motivo=motivo,
+                    detalle=f"Rechazada según el lookup (intento {n})",
+                )
+
+        if numero < cfg.max_lookups:
+            trazar(
+                "ESPERA_LOOKUP", folio=folio, invoice=invoice_no,
+                espera_s=cfg.espera_entre_lookups, flujo="on_ramp",
+                nota="intervalo entre consultas",
+            )
+            dormir(cfg.espera_entre_lookups)
+
+    # Ni el envío ni las consultas concluyeron: sigue abierta, la reserva viva.
+    detalle = f"{motivo[:700]} | {cfg.max_lookups} consultas por lookup sin respuesta concluyente"
+    trazar(
+        "LOOKUP_AGOTADO", nivel=logging.WARNING, folio=folio, invoice=invoice_no,
+        flujo="on_ramp", intentos=cfg.max_lookups,
+        nota="queda sin_resolver con la reserva viva; la conciliacion sigue consultando",
+    )
+    if respuesta_envio is not None:
+        _cerrar_registro(
+            registro, DesenlaceOnRamp.SIN_RESOLVER, respuesta=respuesta_envio, detalle=detalle,
+        )
+        return _cierre_con_respuesta("sin_resolver", reserva, respuesta_envio, detalle=detalle[:1000])
+    return _dejar_sin_resolver(registro, reserva, detalle=detalle[:1000])
+
+
+def _cerrar_por_lookup(registro, reserva, respuesta, *, accion, desenlace, motivo, detalle):
+    """
+    Aplica lo que concluyó el lookup (cobrar o liberar) y cierra el registro.
+    Si cobrar/liberar falla, la reserva sigue viva y queda para la conciliación.
+    """
+    try:
+        accion(reserva)
+    except Exception:
+        log.exception("on_ramp %s: el lookup concluyó pero falló el saldo", registro.operacion.folio)
+        return _dejar_sin_resolver(
+            registro, reserva,
+            detalle=f"{detalle}; falló mover el saldo, queda para conciliar",
+        )
+    _cerrar_registro(registro, desenlace, respuesta=respuesta, detalle=detalle)
+    return _cierre_con_respuesta(desenlace, reserva, respuesta, detalle=detalle)
 
 
 def _dejar_sin_resolver(registro, reserva, *, detalle):
@@ -528,11 +701,12 @@ def reintentar_sin_resolver_onramp(cliente, inquilino, *, limite=None):
             log.error("on_ramp conciliacion %s: error inesperado: %s", registro.invoice_no, e)
             continue
 
+        veredicto = _veredicto_lookup(respuesta)
         intento.http = getattr(respuesta, "http", None) or None
-        intento.aprobada = bool(respuesta.aprobada)
+        intento.aprobada = veredicto == "aprobada"
         intento.cuerpo = (getattr(respuesta, "crudo", "") or "")[:4000]
 
-        if respuesta.aprobada:
+        if veredicto == "aprobada":
             if _aplicar_conciliacion(
                 registro, reserva, intento, respuesta,
                 accion=services.capturar, resultado_error="error_captura",
@@ -540,14 +714,14 @@ def reintentar_sin_resolver_onramp(cliente, inquilino, *, limite=None):
                 detalle="Conciliación: el proveedor la confirmó",
             ):
                 resueltos.append(registro)
-        elif respuesta.response_code:
-            # Contestó con un código que no es de aprobación: es un no dicho
-            # en claro. Sin código ("En proceso", vacío) no concluye nada.
+        elif veredicto == "rechazada":
+            # Un fallo dicho en claro (status FAILED... o un responseCode que
+            # no es de aprobación). "En proceso" o vacío no concluye nada.
             if _aplicar_conciliacion(
                 registro, reserva, intento, respuesta,
                 accion=services.liberar, resultado_error="error_liberacion",
                 desenlace=DesenlaceOnRamp.RECHAZADA,
-                detalle=f"Conciliación: el proveedor la rechazó (responseCode {respuesta.response_code})",
+                detalle=f"Conciliación: el proveedor la rechazó ({respuesta.response_code or respuesta.cuerpo.get('status')})",
             ):
                 resueltos.append(registro)
         else:

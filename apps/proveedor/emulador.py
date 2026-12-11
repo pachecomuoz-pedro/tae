@@ -199,10 +199,6 @@ class Emulador:
             previa["_duplicada"] = True
             return _Resp(200, previa)
 
-        if self.nunca_responde or (timeout is not None and self.responde_en > timeout):
-            self.reloj += float(timeout or 0)
-            raise requests.Timeout(f"on_ramp tarda {self.responde_en}s")
-
         tid = str(next(self._ids))
         amount_str = str(cuerpo.get("amount", "0")) if cuerpo else "0"
         cuerpo_resp = {
@@ -214,7 +210,16 @@ class Emulador:
             "amountAfterFee": amount_str,
             "_cobrada": self.aprobar,
         }
+        # Igual que _topup: la transacción se registra SIEMPRE, conteste o no.
+        # Que el cliente no escuche no significa que el proveedor no la hizo,
+        # y de eso depende que el lookup posterior la encuentre.
         self.transacciones[invoice] = cuerpo_resp
+        self.disponible_en = None if self.nunca_responde else self.responde_en
+
+        if self.nunca_responde or (timeout is not None and self.responde_en > timeout):
+            self.reloj += float(timeout or 0)
+            raise requests.Timeout(f"on_ramp tarda {self.responde_en}s")
+
         self.reloj += self.responde_en
         return _Resp(200, cuerpo_resp)
 

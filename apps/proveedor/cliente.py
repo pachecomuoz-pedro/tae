@@ -101,6 +101,12 @@ def aprobada(metodo, cuerpo):
     if metodo == "on_ramp":
         return str(cuerpo.get("status") or "").upper() == "COMPLETED"
 
+    # El lookup es el mismo endpoint para todo. Cuando consulta una operación
+    # on-ramp contesta con `status` y sin `responseCode`: se juzga igual que
+    # el on-ramp. Si trae responseCode manda el criterio de TopUp de abajo.
+    if metodo == "lookup" and cuerpo.get("responseCode") is None:
+        return str(cuerpo.get("status") or "").upper() == "COMPLETED"
+
     codigo = cuerpo.get("responseCode")
     if codigo is None or str(codigo).strip() not in APROBADOS:
         return False
