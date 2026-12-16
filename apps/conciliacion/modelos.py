@@ -45,7 +45,7 @@ class ArchivoConciliacion(models.Model):
     Un archivo del proveedor, con la ventana de fechas que cubre.
 
     La ventana importa más de lo que parece. El Invoice-No da la vuelta en
-    99,999, así que el mismo número se repite cada pocos días. Cruzar por
+    9,999, así que el mismo número se repite cada pocas horas o días. Cruzar por
     número a secas emparejaría una venta de hoy con una de la vuelta
     anterior. Por eso el cruce siempre va acotado a las fechas del archivo.
     """

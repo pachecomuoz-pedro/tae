@@ -496,6 +496,8 @@ def _resolver_por_lookup(cliente, registro, reserva, *, salio, dormir, motivo,
     invoice_no = registro.invoice_no
     folio = registro.operacion.folio
 
+    # Se cuenta desde que el POST salió de verdad, sin el login previo.
+    salio = getattr(cliente, "ultimo_envio", None) or salio
     falta = cfg.lookup_desde_envio - (time.monotonic() - salio)
     trazar(
         "ESPERA_LOOKUP", nivel=logging.WARNING, folio=folio, invoice=invoice_no,

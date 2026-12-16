@@ -252,6 +252,8 @@ class ClienteProveedor:
     proveedor justo cuando menos conviene.
     """
 
+    ultimo_envio = None  # time.monotonic() de la última petición enviada
+
     def __init__(self, config=None, sesion=None):
         self.config = config or Config.desde_settings()
         self.sesion = sesion or requests.Session()
@@ -367,6 +369,10 @@ class ClienteProveedor:
             timeout_s=limite,
         )
         inicio = time.monotonic()
+        # El instante en que la petición SALE. Los 40 s del lookup se cuentan
+        # desde aquí, no desde que se empezó a armar la venta: antes del POST
+        # puede haber un login (headers con el token) que no cuenta.
+        self.ultimo_envio = inicio
         try:
             r = self.sesion.request(
                 metodo_http, url, headers=cabeceras, json=cuerpo, timeout=limite,

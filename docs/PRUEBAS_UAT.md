@@ -223,3 +223,5 @@ las 3 consultas aparece `LOOKUP_AGOTADO` y la conciliación sigue después.
 | Ver qué pasó | `logs/emida.log` (ver 8 bis), o `docker compose logs --tail=100 api` y `docker compose logs --tail=50 tareas` |
 
 En los cuatro casos la venta queda **rechazada**, el saldo se libera y el cajero lee un texto claro; el texto original de Emida queda en la evidencia y en el campo `mensaje_proveedor` de la respuesta de la API. En `logs/emida.log` aparece una línea `ERROR_EMIDA` con la causa, quién debe actuar y qué hacer. Si Emida agrega un error nuevo, es una entrada en `apps/proveedor/errores.py` y una prueba en `tests/test_errores.py`.
+
+**Invoice-No.** Siempre es de 4 dígitos (1000 a 9999) y da la vuelta a 1000; Emida lo pidió así para producción. Los 40 s del primer lookup se cuentan desde que el POST sale, no desde el login previo.

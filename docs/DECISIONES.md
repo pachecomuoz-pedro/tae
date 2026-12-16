@@ -152,7 +152,7 @@ Este documento explica **por qué** el sistema es como es. Cada decisión tiene 
 
 **Por qué.** Corregir dinero que ya estaba quieto sin autor es dinero moviéndose sin responsable. Una reserva tampoco se libera por vieja: el tiempo no es evidencia.
 
-**Consecuencias.** El cruce va por Invoice-No dentro de la ventana de fechas del archivo, porque el contador da la vuelta en 99,999.
+**Consecuencias.** El cruce va por Invoice-No dentro de la ventana de fechas del archivo, porque el contador da la vuelta en 9,999 (Invoice-No de 4 dígitos).
 
 ## 14. Segundo factor proporcional al daño
 

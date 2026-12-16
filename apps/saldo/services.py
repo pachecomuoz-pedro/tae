@@ -119,13 +119,18 @@ def siguiente_invoice_no(inquilino):
     """
     El siguiente número hacia el proveedor, con la fila bloqueada.
 
-    Devuelve (numero, ciclo). Al pasar de 99,999 regresa a 1 y sube el ciclo.
+    Devuelve (numero, ciclo). Siempre es de 4 dígitos: va de 1000 a 9999 y,
+    al pasar de 9999, regresa a 1000 y sube el ciclo. Un contador que venía
+    de antes por debajo de 1000 (o por encima de 9999) se reacomoda solo:
+    el primero es 1000 y, si estaba arriba, cuenta como vuelta nueva.
     """
     fila, _ = SecuenciaInvoice.objects.get_or_create(inquilino=inquilino)
     fila = SecuenciaInvoice.objects.select_for_update().get(pk=fila.pk)
     if fila.ultimo >= SecuenciaInvoice.TOPE:
-        fila.ultimo = 1
+        fila.ultimo = SecuenciaInvoice.MINIMO
         fila.ciclo += 1
+    elif fila.ultimo < SecuenciaInvoice.MINIMO:
+        fila.ultimo = SecuenciaInvoice.MINIMO
     else:
         fila.ultimo += 1
     fila.save(update_fields=["ultimo", "ciclo"])

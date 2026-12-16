@@ -177,7 +177,9 @@ def cerrar_venta(cliente, reserva, *, account_id, product_id, dormir=time.sleep)
         log.warning("venta %s sin respuesta, se consulta", reserva.operacion.folio)
 
     # --- el proveedor no contestó: se consulta ---------------------------
-    # Lo que falte para llegar a los 40 segundos desde el envío.
+    # Lo que falte para llegar a los 40 segundos desde el envío. Se cuenta
+    # desde que el POST salió de verdad, sin el login previo.
+    salio = getattr(cliente, "ultimo_envio", None) or salio
     falta = cfg.lookup_desde_envio - (time.monotonic() - salio)
     trazar(
         "ESPERA_LOOKUP", nivel=logging.WARNING, invoice=invoice_no,

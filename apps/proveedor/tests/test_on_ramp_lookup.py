@@ -149,3 +149,38 @@ class LookupInmediato(BaseOnRamp):
         self.assertNotIn("metodo=lookup invoice=1 aprobada=no", texto)
         self.assertIn("/lookup/invoice-no/", texto)
         self.assertNotIn(TELEFONO, texto)
+
+
+class ConteoDesdeElEnvio(BaseOnRamp):
+    def test_los_40s_se_cuentan_desde_que_el_post_salio_no_desde_el_login(self):
+        """
+        Emida midió 36 s entre el inicio y el primer lookup: el login que va
+        antes del POST estaba contando dentro de los 40 s.
+        """
+        import time as _t
+        from apps.proveedor.cliente import SinRespuesta
+
+        class Falso:
+            class config:
+                lookup_desde_envio = 40
+                espera_entre_lookups = 10
+                max_lookups = 1
+            ultimo_envio = None
+
+            def lookup(self, invoice):
+                raise SinRespuesta("x")
+
+        self.usar(Emulador(nunca_responde=True))
+        self.vender(amount=10)  # deja un registro y una reserva reales
+        registro = RegistroOnRamp.objects.get()
+        esperas = []
+        ahora = _t.monotonic()
+        falso = Falso()
+        falso.ultimo_envio = ahora - 30     # el POST salió hace 30 s (venció su timeout)
+
+        # `salio` (4 s antes, cuando se pidió el login) daría una espera de 6 s.
+        on_ramp._resolver_por_lookup(
+            falso, registro, registro.operacion.reserva,
+            salio=ahora - 34, dormir=esperas.append, motivo="t",
+        )
+        self.assertAlmostEqual(esperas[0], 10, delta=0.5)   # 40 - 30, no 40 - 34

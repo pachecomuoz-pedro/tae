@@ -229,7 +229,7 @@ class SecuenciaInvoice(models.Model):
     """
     El contador de Invoice-No hacia el proveedor.
 
-    Va de 1 a 99,999 por Site-Id y da la vuelta. Como toda la plataforma
+    Va de 1000 a 9999 (siempre 4 dígitos) por Site-Id y da la vuelta. Como toda la plataforma
     comparte un solo Site-Id, este contador es uno para todos: no hay uno
     por punto de venta ni por cliente.
 
@@ -241,7 +241,8 @@ class SecuenciaInvoice(models.Model):
     consulta son segundos. El margen es de miles a uno.
     """
 
-    TOPE = 99999
+    MINIMO = 1000
+    TOPE = 9999
 
     inquilino = models.OneToOneField(
         Inquilino, on_delete=models.PROTECT, related_name="secuencia_invoice"

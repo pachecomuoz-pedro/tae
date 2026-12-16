@@ -307,7 +307,7 @@ class CertificacionOnRamp(BaseOnRamp):
         antes = self.bolsa()
         saldo = (antes.saldo, antes.reservado)
         ultimo = SecuenciaInvoice.objects.filter(inquilino=self.m.inquilino).first()
-        ultimo = ultimo.ultimo if ultimo else 0
+        ultimo = ultimo.ultimo if ultimo else SecuenciaInvoice.MINIMO - 1
 
         tasa = acciones.cotizar_on_ramp(self.m.usuario_pdv, sku="CRIPTO-BTC", amount=100)
 
