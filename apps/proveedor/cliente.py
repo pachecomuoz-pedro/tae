@@ -25,7 +25,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import requests
 from django.conf import settings
@@ -452,11 +452,18 @@ class ClienteProveedor:
     # -- métodos del API --------------------------------------------------
     def topup(self, *, invoice_no, product_id, account_id, amount):
         """Venta de tiempo aire. PinDistSale en el nombre viejo."""
+
+        amount = Decimal(str(amount)).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP
+        )
+
         return self._llamar(
-            "POST", "/api/v1/transaction/topup",
+            "POST",
+            "/api/v1/transaction/topup",
             metodo="topup",
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
-            cuerpo={"accountId": str(account_id), "amount": str(Decimal(amount))},
+            cuerpo={"accountId": str(account_id), "amount": str(amount)},
         )
 
     def user_fee(self, product_id):
@@ -577,14 +584,16 @@ class ClienteProveedor:
     def on_ramp(self, *, invoice_no, product_id, amount, phone_number):
         """
         Ejecuta la transacción on-ramp (pesos → criptomoneda).
-
-        Body: {"amount": str(int(amount)), "phoneNumber": phone_number}
-        El criterio de aprobación es status == "COMPLETED" (no responseCode).
         """
+        amount = Decimal(str(amount)).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP
+        )
+
         return self._llamar(
             "POST",
             "/api/v1/transaction/on-ramp",
             metodo="on_ramp",
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
-            cuerpo={"amount": str(int(amount)), "phoneNumber": phone_number},
+            cuerpo={"amount": str(amount), "phoneNumber": phone_number},
         )
