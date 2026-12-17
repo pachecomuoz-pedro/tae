@@ -581,5 +581,5 @@ class ClienteProveedor:
             "/api/v1/transaction/on-ramp",
             metodo="on_ramp",
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
-            cuerpo={"amount": str(int(amount)), "phoneNumber": phone_number},
+            cuerpo={"amount": self._importe(amount), "phoneNumber": phone_number},
         )
