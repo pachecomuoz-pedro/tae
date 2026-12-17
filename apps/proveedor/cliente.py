@@ -25,7 +25,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import requests
 from django.conf import settings
@@ -99,12 +99,6 @@ def aprobada(metodo, cuerpo):
         return False
 
     if metodo == "on_ramp":
-        return str(cuerpo.get("status") or "").upper() == "COMPLETED"
-
-    # El lookup es el mismo endpoint para todo. Cuando consulta una operación
-    # on-ramp contesta con `status` y sin `responseCode`: se juzga igual que
-    # el on-ramp. Si trae responseCode manda el criterio de TopUp de abajo.
-    if metodo == "lookup" and cuerpo.get("responseCode") is None:
         return str(cuerpo.get("status") or "").upper() == "COMPLETED"
 
     codigo = cuerpo.get("responseCode")
@@ -199,9 +193,6 @@ class Respuesta:
     response_code: str = ""
     h2h_result_code: str = ""
     mensaje: str = ""
-    # El `code` del sobre, que no es el responseCode: cuando Emida rechaza con
-    # `data: null`, es lo único que trae el código del error.
-    codigo_sobre: str = ""
     crudo: str = field(default="", repr=False)
     # El JSON tal como llegó. En las consultas de información (productos,
     # carriers, product-flow) suele ser una lista, no un objeto, y `cuerpo`
@@ -213,7 +204,6 @@ class Respuesta:
         # El mensaje del sobre (`message`) se guarda antes de desenvolver:
         # cuando Emida rechaza con `data: null`, es lo único que explica por qué.
         sobre = datos.get("message") if isinstance(datos, dict) else ""
-        codigo_sobre = str(datos.get("code") or "") if isinstance(datos, dict) else ""
         datos = desenvolver(datos)
         cuerpo = datos if isinstance(datos, dict) else {}
         return cls(
@@ -234,7 +224,6 @@ class Respuesta:
                 cuerpo.get("responseMessage") or cuerpo.get("detail")
                 or cuerpo.get("message") or sobre or ""
             ),
-            codigo_sobre=codigo_sobre,
             crudo=crudo,
         )
 
@@ -251,8 +240,6 @@ class ClienteProveedor:
     después del vencimiento se convierte en una tormenta contra el
     proveedor justo cuando menos conviene.
     """
-
-    ultimo_envio = None  # time.monotonic() de la última petición enviada
 
     def __init__(self, config=None, sesion=None):
         self.config = config or Config.desde_settings()
@@ -369,10 +356,6 @@ class ClienteProveedor:
             timeout_s=limite,
         )
         inicio = time.monotonic()
-        # El instante en que la petición SALE. Los 40 s del lookup se cuentan
-        # desde aquí, no desde que se empezó a armar la venta: antes del POST
-        # puede haber un login (headers con el token) que no cuenta.
-        self.ultimo_envio = inicio
         try:
             r = self.sesion.request(
                 metodo_http, url, headers=cabeceras, json=cuerpo, timeout=limite,
@@ -450,13 +433,25 @@ class ClienteProveedor:
         return respuesta
 
     # -- métodos del API --------------------------------------------------
+    @staticmethod
+    def _importe(valor):
+        """
+        Un monto como lo pide el API: texto con exactamente 2 decimales ("50.00").
+
+        La base guarda 4 decimales (50.0000) y el proveedor rechaza con 400
+        "amount must have at most 2 decimal places". El catálogo ya rechaza
+        montos con centavos de más antes de reservar, así que aquí cuantizar
+        nunca cambia el valor: solo el formato.
+        """
+        return str(Decimal(str(valor)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    
     def topup(self, *, invoice_no, product_id, account_id, amount):
         """Venta de tiempo aire. PinDistSale en el nombre viejo."""
         return self._llamar(
             "POST", "/api/v1/transaction/topup",
             metodo="topup",
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
-            cuerpo={"accountId": str(account_id), "amount": str(Decimal(amount))},
+            cuerpo={"accountId": str(account_id), "amount": self._importe(amount)},
         )
 
     def user_fee(self, product_id):
@@ -482,8 +477,8 @@ class ClienteProveedor:
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
             cuerpo={
                 "accountNumber": str(account_number),
-                "amount": str(Decimal(amount)),
-                "userFee": str(Decimal(fee)),
+                "amount": self._importe(amount),
+                "userFee": self._importe(fee),
             },
         )
 
