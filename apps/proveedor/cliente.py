@@ -584,16 +584,14 @@ class ClienteProveedor:
     def on_ramp(self, *, invoice_no, product_id, amount, phone_number):
         """
         Ejecuta la transacción on-ramp (pesos → criptomoneda).
-        """
-        amount = Decimal(str(amount)).quantize(
-            Decimal("0.01"),
-            rounding=ROUND_HALF_UP
-        )
 
+        Body: {"amount": str(int(amount)), "phoneNumber": phone_number}
+        El criterio de aprobación es status == "COMPLETED" (no responseCode).
+        """
         return self._llamar(
             "POST",
             "/api/v1/transaction/on-ramp",
             metodo="on_ramp",
             cabeceras=self._cabeceras(invoice_no=invoice_no, product_id=product_id),
-            cuerpo={"amount": str(amount), "phoneNumber": phone_number},
+            cuerpo={"amount": str(int(amount)), "phoneNumber": phone_number},
         )
