@@ -40,6 +40,10 @@ class BaseOnRampAPI(BaseAPI):
             producto=producto, proveedor=self.m.proveedor, product_id="651"
         )
         self.caja = self.como("luis@laermita.mx")
+        from apps.proveedor import on_ramp
+        anterior = on_ramp._dormir
+        on_ramp._dormir = lambda s: self.emulador.avanzar(s)
+        self.addCleanup(setattr, on_ramp, "_dormir", anterior)
 
     def usar(self, emulador):
         self.emulador = emulador

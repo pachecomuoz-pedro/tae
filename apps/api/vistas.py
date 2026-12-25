@@ -366,6 +366,21 @@ def vender(request):
         "mensaje": getattr(cierre, "mensaje", "") or "",
         "codigo": getattr(cierre, "codigo", "") or "",
     }
+    # Si el rechazo es uno del catálogo de Emida (apps/proveedor/errores.py),
+    # `mensaje` pasa a ser el texto claro para el cajero, y el que mandó Emida
+    # se conserva en `mensaje_proveedor` para soporte. La evidencia guardada
+    # en la base no cambia: ahí sigue el texto original.
+    # (No se llama `error` a secas: en esta vista `error(...)` es la función
+    # que arma las respuestas 4xx, y un nombre igual la tapa.)
+    error_emida = getattr(cierre, "error", None)
+    if error_emida is not None:
+        cuerpo.update({
+            "mensaje_proveedor": cuerpo["mensaje"],
+            "mensaje": error_emida.cajero,
+            "causa": error_emida.clave,
+            "atiende": error_emida.atiende,
+            "reintentable": error_emida.reintentable,
+        })
     codigos = {
         "aprobada": status.HTTP_201_CREATED,
         "rechazada": status.HTTP_200_OK,

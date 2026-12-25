@@ -19,6 +19,40 @@ import { SaldoRed } from "./SaldoRed";
 import { Venta } from "./Venta";
 
 /**
+ * Color de cada rol, para saber de un vistazo en qué sesión está la pantalla.
+ *
+ * Se ve en tres lugares: la franja superior del contenido, la etiqueta junto
+ * al título y la etiqueta de la sesión en el menú. No reutiliza el verde, el
+ * ámbar ni el rojo: esos ya significan aprobada, sin confirmar y rechazada.
+ * Los cuatro se distinguen también por claridad, no solo por tono, y el
+ * texto blanco sobre cada uno pasa 4.5:1.
+ */
+export const COLOR_ROL: Record<string, { fuerte: string; claro: string }> = {
+  super_admin: { fuerte: "#6D28D9", claro: "#F1EBFD" },   // violeta
+  administrador: { fuerte: "#0F766E", claro: "#E3F3F1" }, // verde azulado
+  cliente: { fuerte: "#BE185D", claro: "#FCE7F1" },       // magenta
+  punto_venta: { fuerte: "#1D4ED8", claro: "#E6EEFD" },   // azul
+};
+const colorDe = (rol: string) => COLOR_ROL[rol] ?? { fuerte: "#5A6C85", claro: "#EFF2F6" };
+
+/** Etiqueta del rol con su color. `fuerte`: fondo de color y texto blanco. */
+function EtiquetaRol({ perfil, fuerte }: { perfil: Perfil; fuerte?: boolean }) {
+  const c = colorDe(perfil.rol);
+  return (
+    <span
+      data-prueba="etiqueta-rol"
+      data-rol={perfil.rol}
+      style={fuerte ? { background: c.fuerte, color: "#FFFFFF" } : { background: c.claro, color: c.fuerte }}
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+    >
+      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full"
+            style={{ background: fuerte ? "#FFFFFF" : c.fuerte }} />
+      {perfil.rol_nombre}
+    </span>
+  );
+}
+
+/**
  * Qué pantallas ve cada rol.
  *
  * Esto decide qué pintar, no qué se permite: el servidor vuelve a verificar
@@ -79,6 +113,11 @@ export function App() {
   const [cargando, setCargando] = useState(true);
   const [pantalla, setPantalla] = useState("");
   const [pendientes, setPendientes] = useState(0);
+
+  // El rol también en la pestaña del navegador: "EPS TAE · Super Admin".
+  useEffect(() => {
+    document.title = perfil ? `EPS TAE · ${perfil.rol_nombre}` : "EPS TAE";
+  }, [perfil]);
 
   /**
    * Refresca lo que se ve en el encabezado y en el menú: el saldo y el
@@ -150,10 +189,14 @@ export function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-borde bg-white px-5 py-4">
+        <header
+          className="flex items-center justify-between border-b border-t-[7px] border-b-borde bg-white px-5 py-4"
+          style={{ borderTopColor: colorDe(perfil.rol).fuerte }}
+        >
           <div>
-            <p className="text-[11px] uppercase tracking-wide text-apagado">
-              {perfil.entidad || perfil.rol_nombre}
+            <p className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-wide text-apagado">
+              <EtiquetaRol perfil={perfil} />
+              {perfil.entidad && <span>{perfil.entidad}</span>}
             </p>
             <h1 className="font-display text-lg font-bold">
               {pantallasDe(perfil).find((p) => p.clave === pantalla)?.titulo ?? "Tablero"}
@@ -246,59 +289,89 @@ function Rail({ perfil, pantallas, pendientes, actual, alElegir, alSalir }: {
   alElegir: (clave: string) => void;
   alSalir: () => void;
 }) {
+  // En celular el menú no cabe en una fila: se pliega detrás de un botón.
+  // En computadora (md en adelante) siempre está abierto a la izquierda.
+  const [abierto, setAbierto] = useState(false);
+  const visible = abierto ? "flex" : "hidden";
+
   return (
-    <nav className="flex shrink-0 flex-row items-center gap-3 bg-rail px-4 py-3 md:w-56 md:flex-col md:items-stretch md:py-6">
-      <div className="flex items-center gap-2.5">
+    <nav className="flex shrink-0 flex-col bg-rail md:w-56 md:px-4 md:py-6">
+      <div className="flex items-center gap-2.5 px-4 py-3 md:p-0">
         <span className="grid h-8 w-8 place-items-center rounded-lg bg-acento font-display text-sm font-bold text-rail">
           S
         </span>
         <span className="font-display text-lg font-bold text-white">
           EPS <span className="text-acento">TAE</span>
         </span>
-      </div>
-
-      {pantallas.length > 1 && (
-        <div className="flex gap-1 md:mt-6 md:flex-col">
-          {pantallas.map((p) => (
-            <button
-              key={p.clave}
-              type="button"
-              onClick={() => alElegir(p.clave)}
-              data-pantalla={p.clave}
-              className={
-                "rounded-lg px-3 py-2.5 text-left text-sm transition " +
-                (actual === p.clave
-                  ? "bg-rail-activo font-semibold text-white"
-                  : "text-rail-texto hover:bg-rail-activo/50")
-              }
-            >
-              <span className="flex items-center gap-2">
-                <span className="flex-1">{p.titulo}</span>
-                {p.clave === "aprobaciones" && pendientes > 0 && (
-                  <span className="min-w-5 rounded-full bg-acento px-1.5 text-center text-[11px] font-bold text-rail">
-                    {pendientes}
-                  </span>
-                )}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="ml-auto md:ml-0 md:mt-auto md:border-t md:border-rail-borde md:pt-4">
-        <p className="hidden text-[11px] uppercase tracking-wide text-rail-tenue md:block">
-          Sesión
-        </p>
-        <p className="text-sm font-semibold text-white">{perfil.nombre}</p>
-        <p className="hidden text-xs text-rail-tenue md:block">{perfil.rol_nombre}</p>
         <button
           type="button"
-          onClick={alSalir}
-          data-prueba="salir"
-          className="mt-2 text-xs text-rail-texto underline underline-offset-2"
+          onClick={() => setAbierto(!abierto)}
+          aria-expanded={abierto}
+          aria-controls="menu-principal"
+          data-prueba="abrir-menu"
+          className="ml-auto flex items-center gap-2 rounded-lg border border-rail-borde px-3 py-2 text-sm font-semibold text-white md:hidden"
         >
-          Salir
+          {!abierto && pendientes > 0 && (
+            <span className="min-w-5 rounded-full bg-acento px-1.5 text-center text-[11px] font-bold text-rail">
+              {pendientes}
+            </span>
+          )}
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            {abierto ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+          </svg>
+          {abierto ? "Cerrar" : "Menú"}
         </button>
+      </div>
+
+      <div id="menu-principal" className={visible + " flex-1 flex-col md:flex"}>
+        {pantallas.length > 1 && (
+          <div className="flex flex-col gap-1 px-3 pb-2 md:mt-6 md:px-0 md:pb-0">
+            {pantallas.map((p) => (
+              <button
+                key={p.clave}
+                type="button"
+                onClick={() => { alElegir(p.clave); setAbierto(false); }}
+                data-pantalla={p.clave}
+                className={
+                  "rounded-lg px-3 py-3 text-left text-sm transition md:py-2.5 " +
+                  (actual === p.clave
+                    ? "bg-rail-activo font-semibold text-white"
+                    : "text-rail-texto hover:bg-rail-activo/50")
+                }
+              >
+                <span className="flex items-center gap-2">
+                  <span className="flex-1">{p.titulo}</span>
+                  {p.clave === "aprobaciones" && pendientes > 0 && (
+                    <span className="min-w-5 rounded-full bg-acento px-1.5 text-center text-[11px] font-bold text-rail">
+                      {pendientes}
+                    </span>
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 border-t border-rail-borde px-4 py-3 md:mt-auto md:block md:px-0 md:pb-0 md:pt-4">
+          <div className="min-w-0 flex-1">
+            <p className="hidden text-[11px] uppercase tracking-wide text-rail-tenue md:block">
+              Sesión
+            </p>
+            <p className="truncate text-sm font-semibold text-white">{perfil.nombre}</p>
+            <p className="mt-1.5">
+              <EtiquetaRol perfil={perfil} fuerte />
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={alSalir}
+            data-prueba="salir"
+            className="rounded-lg border border-rail-borde px-3 py-2 text-xs font-semibold text-rail-texto md:mt-2 md:border-0 md:p-0 md:underline md:underline-offset-2"
+          >
+            Salir
+          </button>
+        </div>
       </div>
     </nav>
   );

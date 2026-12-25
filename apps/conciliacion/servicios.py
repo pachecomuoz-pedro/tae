@@ -186,7 +186,7 @@ def conciliar(archivo, *, resolver=True, autor="conciliación automática"):
     Cruza el archivo contra el ledger y clasifica cada diferencia.
 
     El cruce va por Invoice-No **dentro de la ventana de fechas del
-    archivo**, nunca por número a secas: el contador da la vuelta en 99,999
+    archivo**, nunca por número a secas: el contador da la vuelta en 9,999
     y el mismo número vuelve a salir a los pocos días.
     """
     inquilino = archivo.inquilino

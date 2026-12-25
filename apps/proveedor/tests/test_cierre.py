@@ -260,20 +260,40 @@ class ContadorInvoiceNo(TestCase):
     def setUp(self):
         self.m = Mundo()
 
-    def test_da_la_vuelta_en_99999_y_sube_el_ciclo(self):
+    def test_da_la_vuelta_en_9999_y_sube_el_ciclo(self):
         from apps.saldo.models import SecuenciaInvoice
 
         SecuenciaInvoice.objects.create(
-            inquilino=self.m.inquilino, ultimo=99998, ciclo=7
+            inquilino=self.m.inquilino, ultimo=9998, ciclo=7
         )
 
         n1, c1 = services.siguiente_invoice_no(self.m.inquilino)
         n2, c2 = services.siguiente_invoice_no(self.m.inquilino)
         n3, c3 = services.siguiente_invoice_no(self.m.inquilino)
 
-        self.assertEqual((n1, c1), (99999, 7))
-        self.assertEqual((n2, c2), (1, 8))   # dio la vuelta
-        self.assertEqual((n3, c3), (2, 8))
+        self.assertEqual((n1, c1), (9999, 7))
+        self.assertEqual((n2, c2), (1000, 8))   # dio la vuelta, sigue de 4 dígitos
+        self.assertEqual((n3, c3), (1001, 8))
+
+    def test_el_primer_invoice_ya_es_de_4_digitos(self):
+        self.assertEqual(services.siguiente_invoice_no(self.m.inquilino), (1000, 1))
+
+    def test_un_contador_viejo_de_2_digitos_salta_a_1000_sin_cambiar_de_ciclo(self):
+        from apps.saldo.models import SecuenciaInvoice
+
+        SecuenciaInvoice.objects.create(inquilino=self.m.inquilino, ultimo=39, ciclo=3)
+        self.assertEqual(services.siguiente_invoice_no(self.m.inquilino), (1000, 3))
+
+    def test_un_contador_viejo_de_5_digitos_cuenta_como_vuelta_nueva(self):
+        from apps.saldo.models import SecuenciaInvoice
+
+        SecuenciaInvoice.objects.create(inquilino=self.m.inquilino, ultimo=12345, ciclo=3)
+        self.assertEqual(services.siguiente_invoice_no(self.m.inquilino), (1000, 4))
+
+    def test_todos_los_invoice_salen_de_4_digitos(self):
+        for _ in range(50):
+            n, _c = services.siguiente_invoice_no(self.m.inquilino)
+            self.assertEqual(len(str(n)), 4)
 
     def test_el_contador_es_uno_solo_para_toda_la_plataforma(self):
         """

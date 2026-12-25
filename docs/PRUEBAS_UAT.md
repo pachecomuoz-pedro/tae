@@ -160,6 +160,55 @@ Organiza la carpeta como pide el Plan (sección 9) y súbela al drive junto con 
 Mex\Tk-<ticket>\Scorpion\AAAAMMDD\TA\
 ```
 
+## 8 bis. La bitácora de Emida (`logs/emida.log`)
+
+Cada llamada a Emida deja su rastro en `logs/emida.log`, en la carpeta del proyecto (la ves desde el Explorador de Windows). Es lo que se le enseña a Emida en la revisión de logs de la Fase 3 y en la sesión de la Fase 5. Con `docker compose logs -f api` sale lo mismo en la consola.
+
+```powershell
+# En vivo, mientras se ejecutan los casos (UTF8 para que se vean los acentos)
+Get-Content logs/emida.log -Wait -Tail 30 -Encoding UTF8
+
+# Una venta completa: envío, timeout, consultas y cierre (el ( |$) evita que invoice=12 traiga invoice=123)
+Select-String -Path logs/emida.log -Encoding UTF8 -Pattern "invoice=123( |$)"
+
+# Solo lo que merece atención: timeouts, rechazos, sin resolver
+Select-String -Path logs/emida.log -Encoding UTF8 -Pattern " WARNING | ERROR "
+```
+
+Cada línea es `hora nivel logger EVENTO clave=valor ...`, con la hora de México y milisegundos. Todas las líneas de una venta llevan `invoice=`.
+
+| Evento | Qué muestra |
+|---|---|
+| `REQ` | Lo que se mandó: método, URL, headers y body |
+| `RES` | Lo que contestó: código HTTP, milisegundos y body (los 4xx y 5xx salen como `WARNING`) |
+| `VEREDICTO` | Cómo se leyó la respuesta: `aprobada`, `response_code`, `h2h`, `transaction_id`, `control_no` |
+| `VENTA_INICIO` | Folio, producto, monto y la política de tiempos con la que sale la venta |
+| `TIMEOUT` | No hubo respuesta: cuánto se esperó |
+| `ESPERA_LOOKUP`, `LOOKUP_INTENTO`, `LOOKUP_RESULTADO` | El protocolo de reintentos: a los 40 s del envío, luego cada 10 s, y qué se concluyó en cada consulta |
+| `CIERRE` | Cómo terminó (`aprobada`, `rechazada`, `sin_resolver`) y qué pasó con el saldo: `capturado`, `liberado` o `reserva_viva` |
+| `ON_RAMP_INICIO`, `ON_RAMP_CIERRE` | Lo mismo para on-ramp (cripto) |
+| `LOOKUP_AGOTADO` | Se hicieron las 3 consultas y ninguna concluyó: la venta queda abierta con la reserva viva |
+| `CONCILIACION` | Una venta sin resolver que se vuelve a consultar |
+| `TOKEN` | Login con Emida: se obtuvo, cuánto dura, o un 401 que lo invalida |
+
+**On-ramp y el lookup.** Igual que en tiempo aire, si el on-ramp no responde
+(timeout), contesta 5xx o devuelve `PENDING`, no se da por perdido: a los 40 s
+contados desde el envío se consulta `GET /transaction/lookup/invoice-no/{invoiceNo}`
+y luego cada 10 s, hasta 3 veces. En el log se ve así (las líneas llevan
+`flujo=on_ramp`):
+
+    ON_RAMP_INICIO → REQ on_ramp → TIMEOUT → ESPERA_LOOKUP (espera_s=40 menos lo ya transcurrido)
+    → LOOKUP_INTENTO 1/3 → REQ lookup → RES lookup → VEREDICTO → LOOKUP_RESULTADO → ON_RAMP_CIERRE
+
+`status=COMPLETED` cobra; `FAILED/REJECTED/DECLINED/CANCELLED` libera; un 404,
+`PENDING` o falta de respuesta NO libera y se vuelve a preguntar. Si se agotan
+las 3 consultas aparece `LOOKUP_AGOTADO` y la conciliación sigue después.
+
+**Qué nunca queda en la bitácora** (sección 4.2 del Plan): el JWT, la contraseña, el PIN de una tarjeta ni el teléfono completo. Del teléfono se conservan los últimos 4 dígitos (`******4567`), también cuando Emida lo repite en su mensaje. El número completo, el PIN y el cuerpo íntegro siguen en la base y en `exportar_evidencia`. `transaction_id` y `control_no` sí salen completos, porque son la evidencia.
+
+- Nivel: `TAE_LOG_NIVEL` en el `.env` (por defecto `INFO`). Carpeta: `TAE_LOG_DIR`.
+- El archivo no rota solo: `api` y `tareas` escriben al mismo y la rotación por tamaño de dos procesos pierde líneas. Antes de una sesión nueva, bórralo o renómbralo.
+
 ## 9. Si algo falla
 
 | Síntoma | Qué revisar |
@@ -167,4 +216,12 @@ Mex\Tk-<ticket>\Scorpion\AAAAMMDD\TA\
 | La venta responde 503 "el proveedor no está disponible" | Falló el login con Emida antes de enviar: la venta no salió y el saldo no se tocó. Corre `probar_proveedor` |
 | La venta se queda en "sin resolver" | Es lo correcto si Emida no contestó. `docker compose exec api python manage.py reintentar_pendientes` la vuelve a consultar sin esperar a `tareas` |
 | El catálogo de la caja quedó vacío | Corre `vincular_producto --listar`: si los productos dicen "—", no están vinculados. Si Emida dejó de listarlos, la sincronización pausó sus rutas |
-| Ver qué pasó | `docker compose logs --tail=100 api` y `docker compose logs --tail=50 tareas` |
+| El cajero ve "Este producto no está autorizado para vender en esta terminal" (Emida: `FAILED - PROCESSING ERROR`, código 9) | El texto de Emida no lo dice, pero el código 9 significa **producto no autorizado para la terminal**. Pedir a Emida que lo habilite para el Site-Id, o desactivar la ruta mientras tanto. Solo afecta a ese producto |
+| El cajero ve "Este producto no está disponible en este momento" (`FAILED - INVALID PRODUCT CODE`, código 5) | Emida no reconoce el `productId` que mandamos. Revisa la vinculación con `vincular_producto --listar` y vuelve a sincronizar el catálogo |
+| "El servicio de recargas no está disponible por un problema de configuración" y la causa es `terminal_site_invalida` (`INVALID TERMINAL SITE ID`, 500) | `PROVEEDOR_SITE_ID` del `.env` está mal para este ambiente (UAT y producción tienen distinto). **Afecta a todas las ventas** hasta corregirlo |
+| Lo mismo, pero la causa es `clerk_invalido` (`RegCode Not found`, 500) | `PROVEEDOR_CLERK_ID` del `.env` está mal para este ambiente. **Afecta a todas las ventas** hasta corregirlo |
+| Ver qué pasó | `logs/emida.log` (ver 8 bis), o `docker compose logs --tail=100 api` y `docker compose logs --tail=50 tareas` |
+
+En los cuatro casos la venta queda **rechazada**, el saldo se libera y el cajero lee un texto claro; el texto original de Emida queda en la evidencia y en el campo `mensaje_proveedor` de la respuesta de la API. En `logs/emida.log` aparece una línea `ERROR_EMIDA` con la causa, quién debe actuar y qué hacer. Si Emida agrega un error nuevo, es una entrada en `apps/proveedor/errores.py` y una prueba en `tests/test_errores.py`.
+
+**Invoice-No.** Siempre es de 4 dígitos (1000 a 9999) y da la vuelta a 1000; Emida lo pidió así para producción. Los 40 s del primer lookup se cuentan desde que el POST sale, no desde el login previo.
