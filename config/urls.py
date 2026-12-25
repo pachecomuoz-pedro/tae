@@ -8,5 +8,6 @@ panel de Django se saltaría las dos cosas.
 from django.urls import include, path
 
 urlpatterns = [
+    path("api/externo/v1/", include("apps.externo.urls")),
     path("api/", include("apps.api.urls")),
 ]

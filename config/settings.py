@@ -39,18 +39,23 @@ ALLOWED_HOSTS = [h for h in env("DJANGO_ALLOWED_HOSTS", "*").split(",") if h]
 # —cerrar sesión, vender, traspasar— y deja al usuario encerrado: no puede
 # salir porque falla el CSRF, y no puede volver a entrar porque la sesión
 # vieja activa la comprobación.
-CSRF_TRUSTED_ORIGINS = [
-    o for o in env(
-        "DJANGO_CSRF_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,"
-        "http://localhost:8000,http://127.0.0.1:8000",
-    ).split(",") if o
-]
-
 SESSION_COOKIE_SECURE = env("COOKIES_SEGURAS", "true").lower() == "true"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 SECURE_SSL_REDIRECT = env("FORZAR_HTTPS", "false").lower() == "true"
-CSRF_TRUSTED_ORIGINS = [o.strip() for o in env("CSRF_TRUSTED_ORIGINS").split(",") if o.strip()]
+
+# Se suman las dos variables: CSRF_TRUSTED_ORIGINS es la que ya usan algunos
+# .env y DJANGO_CSRF_ORIGINS la documentada. Antes la segunda definición
+# pisaba a la primera y sin CSRF_TRUSTED_ORIGINS Django no arrancaba.
+CSRF_TRUSTED_ORIGINS = sorted({
+    o.strip()
+    for o in (
+        env("DJANGO_CSRF_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,"
+            "http://localhost:8000,http://127.0.0.1:8000")
+        + "," + env("CSRF_TRUSTED_ORIGINS", "")
+    ).split(",")
+    if o.strip()
+})
 
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
@@ -64,6 +69,7 @@ INSTALLED_APPS = [
     "apps.conciliacion",
     "apps.proveedor",
     "apps.core",
+    "apps.externo",
     "apps.identidad",
     "apps.saldo",
 ]
@@ -113,6 +119,14 @@ DATABASES = {
         "TEST": {"CHARSET": "utf8mb4", "COLLATION": "utf8mb4_unicode_ci"},
     }
 }
+
+# Caché compartida entre procesos: la usa el límite de peticiones por llave.
+# Sin Redis (o en pruebas) cada proceso cuenta por su lado.
+if env("REDIS_URL", "") and "test" not in sys.argv:
+    CACHES = {"default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": env("REDIS_URL"),
+    }}
 
 # Hash rápido solo al correr pruebas. PBKDF2 con sus iteraciones reales hace
 # que una suite que da de alta usuarios tarde minutos, y una suite lenta es
@@ -212,6 +226,11 @@ TAE = {
     "TRASPASO_TOPE_DIARIO": env("TAE_TRASPASO_TOPE_DIARIO", "500000.00"),
     # Cuántas ventas on-ramp sin resolver revisa cada corrida de
     # `reintentar_pendientes` (se acota entre 1 y 500).
+    # API para puntos de venta externos (docs/API_EXTERNA.md). Un servidor
+    # acepta un solo tipo de llave: "test" o "live".
+    "API_AMBIENTE": env("TAE_API_AMBIENTE", "test"),
+    "API_LIMITE_PETICIONES": env("TAE_API_LIMITE_PETICIONES", "120/min"),
+    "API_LIMITE_VENTAS": env("TAE_API_LIMITE_VENTAS", "20/min"),
     "ON_RAMP_LIMITE_CONCILIACION": int(env("TAE_ON_RAMP_LIMITE_CONCILIACION", "100")),
 }
 
