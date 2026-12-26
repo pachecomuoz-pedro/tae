@@ -33,13 +33,25 @@ log = logging.getLogger("tae.externo")
 EN_PROCESO = "en_proceso"
 
 
+def _pesos(valor):
+    """Hacia fuera los importes van siempre con 2 decimales (la base guarda 4)."""
+    return None if valor is None else f"{Decimal(valor):.2f}"
+
+
 class PeticionVenta(serializers.Serializer):
     referencia = serializers.RegexField(r"^[A-Za-z0-9._-]{1,40}\Z")
     sku = serializers.CharField(max_length=60)
     telefono = serializers.RegexField(r"^[0-9]{10}\Z")
+    # Se aceptan ceros de más ("10.0000"), pero no fracciones de centavo.
     monto = serializers.DecimalField(
-        max_digits=12, decimal_places=2, min_value=Decimal("1"), required=False
+        max_digits=14, decimal_places=4, min_value=Decimal("1"), required=False
     )
+
+    def validate_monto(self, valor):
+        centavos = valor.quantize(Decimal("0.01"))
+        if centavos != valor:
+            raise serializers.ValidationError("Usa máximo 2 decimales")
+        return centavos
 
 
 class VistaExterna(APIView):
@@ -84,13 +96,12 @@ class Estado(VistaExterna):
 class Catalogo(VistaExterna):
     def get(self, request):
         productos = catalogo.vendibles(request.user.inquilino, TipoProducto.TIEMPO_AIRE)
-        texto = lambda v: None if v is None else str(v)  # noqa: E731
         return Response([
             {
                 "sku": p.sku, "nombre": p.nombre, "carrier": p.carrier.nombre,
-                "tipo_monto": p.tipo_monto, "monto_fijo": texto(p.monto_fijo),
-                "monto_min": texto(p.monto_min), "monto_max": texto(p.monto_max),
-                "multiplo": texto(p.multiplo),
+                "tipo_monto": p.tipo_monto, "monto_fijo": _pesos(p.monto_fijo),
+                "monto_min": _pesos(p.monto_min), "monto_max": _pesos(p.monto_max),
+                "multiplo": _pesos(p.multiplo),
             }
             for p in productos
         ])
@@ -100,7 +111,7 @@ class Saldo(VistaExterna):
     def get(self, request):
         estado = services.estado_de_venta(request.user.punto_venta)
         return Response({
-            "disponible": str(estado["disponible"]),
+            "disponible": _pesos(estado["disponible"]),
             "puede_vender": estado["puede"],
             "motivo": estado["motivo"],
         })
@@ -118,7 +129,7 @@ def _cuerpo(venta, *, repetida=False):
         "desenlace": desenlace,
         "sku": venta.sku,
         "telefono": venta.telefono,
-        "monto": str(venta.operacion.reserva.monto),
+        "monto": _pesos(venta.operacion.reserva.monto),
         # La que pide la compañía si el usuario final reclama.
         "autorizacion": (envio.carrier_control_no or envio.control_no) if envio else "",
         "mensaje": envio.response_message if envio else "",
